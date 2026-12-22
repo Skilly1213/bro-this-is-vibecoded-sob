@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Loopbox</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#eef6f5;--card:#fff;--ink:#231a35;--teal:#08776f;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1529;--card:#2a2240;--ink:#f3effa;--teal:#55d6c8;--on:#12202a;color-scheme:dark}}
+body{margin:0 auto;max-width:1100px;padding:16px;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+h1{color:var(--teal)}input,button{font:inherit;padding:9px;border:1px solid var(--teal);background:var(--card);color:var(--ink);box-sizing:border-box;max-width:100%}
+button{background:var(--teal);color:var(--on);cursor:pointer}
+form{display:flex;flex-wrap:wrap;gap:8px;background:var(--card);padding:12px}
+#q{width:100%;margin:16px 0}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:18px}
+video{width:100%;aspect-ratio:16/9;background:#000}
+main{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start}section{flex:1 1 500px;min-width:0}
+nav{flex:1 0 150px;max-width:190px;display:grid;gap:4px;background:var(--card);padding:12px}nav a{color:var(--ink);padding:8px;text-decoration:none}
+.ban{background:var(--teal);color:var(--on);padding:18px}
+</style></head><body>
+<h1>Loopbox</h1>
+<main><nav aria-label="Menu"><a href="#live" id="livelink" hidden>Live</a><a href="#grid">Watch</a><a href="#f">Share a video</a><a href="#q">Find</a></nav>
+<section>
+<div class="ban">Your clips, your crowd. Share the first one.</div><br>
+<iframe id="live" title="Live stream" allowfullscreen hidden style="width:100%;aspect-ratio:16/9;border:0;margin-bottom:18px"></iframe>
+<form id="f">
+<input id="title" placeholder="Video title" maxlength="100" required>
+<input id="channel" placeholder="Your name" maxlength="40" required>
+<input id="file" type="file" accept="video/mp4,video/webm" required>
+<button>Upload</button>
+</form>
+<p id="msg" role="status"></p>
+<input id="q" placeholder="Search videos" aria-label="Search videos">
+<div id="grid"></div>
+</section></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your two values from Supabase here
+const URL_ = "YOUR_PROJECT_URL";
+const KEY = "YOUR_ANON_PUBLIC_KEY";
+// Your Owncast server address, for example "https://live.example.com" (leave empty for no stream)
+const LIVE = "";
+const $ = id => document.getElementById(id);
+if (LIVE) { $("live").src = LIVE + "/embed/video"; $("live").hidden = $("livelink").hidden = false; }
+const say = t => $("msg").textContent = t;
+let db, videos = [];
+let voter;
+try { voter = localStorage.getItem("voter"); } catch {}
+if (!voter) { voter = crypto.randomUUID(); try { localStorage.setItem("voter", voter); } catch {} }
+const el = (tag, text = "") => { const n = document.createElement(tag); n.textContent = text; return n; };
+function social(v) {
+  const box = el("div"), like = el("button"), list = el("div"), form = el("form");
+  const name = el("input"), body = el("input"), post = el("button", "Post");
+  let count = v.likes[0]?.count || 0, liked = false;
+  try { liked = localStorage.getItem("liked" + v.id) === "1"; } catch {}
+  const label = () => { like.textContent = "👍 " + count; like.disabled = liked; };
+  const add = c => { const p = el("p"); p.append(el("strong", c.name + ": "), c.body); list.append(p); };
+  label(); v.comments.sort((a, b) => a.id - b.id).forEach(add);
+  like.onclick = async () => {
+    like.disabled = true;
+    const { error } = await db.from("likes").insert({ video_id: v.id, voter });
+    if (error && error.code !== "23505") { like.disabled = false; return say("Like failed: " + error.message); }
+    if (!error) { count++; v.likes = [{ count }]; }
+    liked = true; try { localStorage.setItem("liked" + v.id, "1"); } catch {}
+    label();
+  };
+  name.placeholder = "Your name"; name.maxLength = 40; name.required = true;
+  body.placeholder = "Add a comment"; body.maxLength = 500; body.required = true;
+  form.append(name, body, post);
+  form.onsubmit = async e => {
+    e.preventDefault(); post.disabled = true;
+    const c = { video_id: v.id, name: name.value, body: body.value };
+    const { data, error } = await db.from("comments").insert(c).select().single();
+    post.disabled = false;
+    if (error) return say("Comment failed: " + error.message);
+    v.comments.push(data); add(data); body.value = "";
+  };
+  box.append(like, list, form);
+  return box;
+}
+function draw() {
+  const q = $("q").value.toLowerCase();
+  $("grid").replaceChildren(...videos.filter(v => (v.title + v.channel).toLowerCase().includes(q)).map(v => {
+    const d = document.createElement("div"), p = document.createElement("video"), t = document.createElement("h3"), c = document.createElement("small");
+    p.controls = true; p.preload = "metadata";
+    p.src = db.storage.from("videos").getPublicUrl(v.path).data.publicUrl;
+    t.textContent = v.title; c.textContent = v.channel;
+    d.append(p, t, c, social(v));
+    return d;
+  }));
+}
+async function load() {
+  const { data, error } = await db.from("videos").select("*, likes(count), comments(id, name, body)").order("created_at", { ascending: false });
+  if (error) return say("Couldn’t load videos: " + error.message);
+  videos = data; draw();
+  if (!data.length) say("No videos yet. Upload the first one!");
+}
+$("f").onsubmit = async e => {
+  e.preventDefault();
+  if (!db) return say("Add your Supabase URL and key in index.html first.");
+  const file = $("file").files[0];
+  if (file.size > 50 * 1024 * 1024) return say("That file is over 50 MB.");
+  const button = e.target.querySelector("button");
+  button.disabled = true; say("Uploading…");
+  const path = crypto.randomUUID() + (file.type === "video/webm" ? ".webm" : ".mp4");
+  let { error } = await db.storage.from("videos").upload(path, file);
+  if (!error) ({ error } = await db.from("videos").insert({ title: $("title").value, channel: $("channel").value, path }));
+  button.disabled = false;
+  if (error) return say("Upload failed: " + error.message);
+  e.target.reset(); say("Uploaded!"); load();
+};
+$("q").oninput = draw;
+if (URL_.startsWith("https://")) { db = supabase.createClient(URL_, KEY); load(); }
+else say("Setup needed: add your Supabase URL and key in index.html.");
+</script></body></html>
